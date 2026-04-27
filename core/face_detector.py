@@ -1,7 +1,7 @@
 import os
 import cv2
 import numpy as np
-from typing import List, Tuple, Optional, Dict
+from typing import List, Tuple, Optional, Dict, Union
 from enum import Enum
 
 from .utils import get_logger
@@ -16,9 +16,25 @@ class DetectionStrictness(Enum):
     STRICT = "strict"
 
 
+class DetectionMode(Enum):
+    FACE_ONLY = "face_only"
+    TEXT_ONLY = "text_only"
+    BOTH = "both"
+
+
 class FaceDetector:
-    def __init__(self, strictness: DetectionStrictness = DetectionStrictness.BALANCED):
+    MIN_SENSITIVITY = 0
+    MAX_SENSITIVITY = 100
+    DEFAULT_SENSITIVITY = 50
+    
+    def __init__(self, strictness: DetectionStrictness = DetectionStrictness.BALANCED,
+                 sensitivity: int = None):
         self.strictness = strictness
+        
+        if sensitivity is None:
+            self.sensitivity = self._strictness_to_sensitivity(strictness)
+        else:
+            self.sensitivity = max(self.MIN_SENSITIVITY, min(self.MAX_SENSITIVITY, sensitivity))
         
         self.face_cascade_default = None
         self.face_cascade_alt = None
@@ -29,38 +45,79 @@ class FaceDetector:
         
         self._load_cascades()
         
-        self._configs = {
+        self._base_configs = {
             DetectionStrictness.LOOSE: {
-                'scale_factor': 1.05,
-                'min_neighbors': 3,
-                'min_size': (20, 20),
-                'aspect_ratio_min': 0.4,
-                'aspect_ratio_max': 2.0,
+                'scale_factor': 1.03,
+                'min_neighbors': 2,
+                'min_size': (15, 15),
+                'aspect_ratio_min': 0.3,
+                'aspect_ratio_max': 2.5,
                 'require_eyes': False,
                 'min_eyes': 0,
-                'overlap_thresh': 0.5
+                'overlap_thresh': 0.6,
+                'use_skin_filter': False,
+                'use_edge_filter': False,
+                'multi_scale': True
             },
             DetectionStrictness.BALANCED: {
                 'scale_factor': 1.08,
-                'min_neighbors': 5,
-                'min_size': (30, 30),
+                'min_neighbors': 4,
+                'min_size': (25, 25),
                 'aspect_ratio_min': 0.5,
                 'aspect_ratio_max': 1.8,
                 'require_eyes': False,
                 'min_eyes': 0,
-                'overlap_thresh': 0.4
+                'overlap_thresh': 0.4,
+                'use_skin_filter': True,
+                'use_edge_filter': True,
+                'multi_scale': True
             },
             DetectionStrictness.STRICT: {
-                'scale_factor': 1.1,
+                'scale_factor': 1.12,
                 'min_neighbors': 6,
-                'min_size': (40, 40),
+                'min_size': (35, 35),
                 'aspect_ratio_min': 0.6,
                 'aspect_ratio_max': 1.5,
                 'require_eyes': True,
                 'min_eyes': 1,
-                'overlap_thresh': 0.3
+                'overlap_thresh': 0.3,
+                'use_skin_filter': True,
+                'use_edge_filter': True,
+                'multi_scale': False
             }
         }
+        
+        logger.info(f"人脸检测器初始化完成，灵敏度: {self.sensitivity}")
+    
+    def _strictness_to_sensitivity(self, strictness: DetectionStrictness) -> int:
+        mapping = {
+            DetectionStrictness.LOOSE: 80,
+            DetectionStrictness.BALANCED: 50,
+            DetectionStrictness.STRICT: 20
+        }
+        return mapping.get(strictness, 50)
+    
+    def _sensitivity_to_config(self, sensitivity: int) -> Dict:
+        norm_sensitivity = (sensitivity - self.MIN_SENSITIVITY) / (self.MAX_SENSITIVITY - self.MIN_SENSITIVITY)
+        
+        config = {
+            'scale_factor': 1.15 - norm_sensitivity * 0.12,
+            'min_neighbors': int(8 - norm_sensitivity * 6),
+            'min_size': (int(45 - norm_sensitivity * 30), int(45 - norm_sensitivity * 30)),
+            'aspect_ratio_min': 0.6 - norm_sensitivity * 0.3,
+            'aspect_ratio_max': 1.4 + norm_sensitivity * 1.1,
+            'require_eyes': norm_sensitivity < 0.3,
+            'min_eyes': 1 if norm_sensitivity < 0.3 else 0,
+            'overlap_thresh': 0.25 + norm_sensitivity * 0.4,
+            'use_skin_filter': norm_sensitivity < 0.7,
+            'use_edge_filter': norm_sensitivity < 0.6,
+            'multi_scale': norm_sensitivity > 0.3
+        }
+        
+        config['min_neighbors'] = max(1, min(8, config['min_neighbors']))
+        config['min_size'] = (max(10, config['min_size'][0]), max(10, config['min_size'][1]))
+        
+        return config
     
     def _load_cascades(self):
         cascade_files = {
@@ -89,19 +146,72 @@ class FaceDetector:
     
     def set_strictness(self, strictness: DetectionStrictness):
         self.strictness = strictness
-        logger.info(f"检测严格度已设置为: {strictness.value}")
+        self.sensitivity = self._strictness_to_sensitivity(strictness)
+        logger.info(f"检测严格度已设置为: {strictness.value}, 灵敏度: {self.sensitivity}")
     
-    def _get_config(self) -> Dict:
-        return self._configs[self.strictness].copy()
+    def set_sensitivity(self, sensitivity: int):
+        self.sensitivity = max(self.MIN_SENSITIVITY, min(self.MAX_SENSITIVITY, sensitivity))
+        logger.info(f"检测灵敏度已设置为: {self.sensitivity}")
     
-    def _preprocess_image(self, gray: np.ndarray) -> np.ndarray:
+    def get_sensitivity(self) -> int:
+        return self.sensitivity
+    
+    def _get_config(self, sensitivity: int = None) -> Dict:
+        if sensitivity is None:
+            sensitivity = self.sensitivity
+        return self._sensitivity_to_config(sensitivity)
+    
+    def _preprocess_image(self, gray: np.ndarray, sensitivity: int = None) -> np.ndarray:
         try:
-            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            clahe_clip = 2.0 + (100 - (sensitivity or self.sensitivity)) / 50
+            
+            clahe = cv2.createCLAHE(clipLimit=clahe_clip, tileGridSize=(8, 8))
             enhanced = clahe.apply(gray)
             return enhanced
         except Exception as e:
             logger.warning(f"图像预处理失败: {str(e)}")
             return gray
+    
+    def _skin_color_filter(self, image: np.ndarray, x: int, y: int, w: int, h: int) -> float:
+        if len(image.shape) != 3:
+            return 1.0
+        
+        try:
+            roi = image[y:y+h, x:x+w]
+            if roi.size == 0:
+                return 0.0
+            
+            roi_ycrcb = cv2.cvtColor(roi, cv2.COLOR_RGB2YCrCb)
+            
+            y, cr, cb = cv2.split(roi_ycrcb)
+            
+            skin_mask = ((cr >= 133) & (cr <= 173) & 
+                        (cb >= 77) & (cb <= 127))
+            
+            skin_ratio = np.sum(skin_mask) / skin_mask.size
+            
+            return skin_ratio
+            
+        except Exception as e:
+            logger.warning(f"皮肤颜色过滤失败: {str(e)}")
+            return 0.5
+    
+    def _edge_density_filter(self, gray: np.ndarray, x: int, y: int, w: int, h: int) -> float:
+        try:
+            roi = gray[y:y+h, x:x+w]
+            if roi.size == 0:
+                return 0.0
+            
+            edges = cv2.Sobel(roi, cv2.CV_64F, 1, 1, ksize=3)
+            edges = np.abs(edges)
+            
+            edge_density = np.sum(edges > 50) / edges.size
+            
+            return edge_density
+            
+        except Exception as e:
+            logger.warning(f"边缘密度过滤失败: {str(e)}")
+            return 0.3
     
     def _validate_face_by_aspect_ratio(self, x: int, y: int, w: int, h: int,
                                          min_ratio: float = 0.5, max_ratio: float = 1.8) -> Tuple[bool, float]:
@@ -238,16 +348,63 @@ class FaceDetector:
             logger.error(f"级联检测失败: {str(e)}", exc_info=True)
             return []
     
+    def _detect_at_multiple_scales(self, gray: np.ndarray, config: Dict,
+                                    available_cascades: List, max_size: Tuple[int, int]) -> List[Tuple]:
+        all_faces = []
+        
+        scales = [1.0, 0.8, 1.2] if config.get('multi_scale', False) else [1.0]
+        
+        for scale in scales:
+            if scale != 1.0:
+                new_size = (int(gray.shape[1] * scale), int(gray.shape[0] * scale))
+                if min(new_size) < 50:
+                    continue
+                scaled_gray = cv2.resize(gray, new_size, interpolation=cv2.INTER_AREA)
+            else:
+                scaled_gray = gray
+            
+            for cascade, conf_mult, name in available_cascades:
+                faces = self._detect_with_cascade(
+                    scaled_gray, cascade,
+                    scale_factor=config['scale_factor'],
+                    min_neighbors=config['min_neighbors'],
+                    min_size=(
+                        max(10, int(config['min_size'][0] * scale)),
+                        max(10, int(config['min_size'][1] * scale))
+                    ),
+                    max_size=(
+                        int(max_size[0] * scale),
+                        int(max_size[1] * scale)
+                    ) if max_size else None,
+                    confidence_multiplier=conf_mult * (1.0 if scale == 1.0 else 0.7)
+                )
+                
+                if scale != 1.0:
+                    faces = [
+                        (int(x / scale), int(y / scale), int(w / scale), int(h / scale), conf)
+                        for (x, y, w, h, conf) in faces
+                    ]
+                
+                if faces:
+                    logger.info(f"检测器 [{name}] 缩放 {scale:.1f}x 检测到 {len(faces)} 个人脸候选")
+                    all_faces.extend(faces)
+        
+        return all_faces
+    
     def detect_faces(self, image_array: np.ndarray,
                      scale_factor: Optional[float] = None,
                      min_neighbors: Optional[int] = None,
                      min_size: Optional[Tuple[int, int]] = None,
-                     strictness: Optional[DetectionStrictness] = None) -> List[Tuple[int, int, int, int]]:
+                     strictness: Optional[DetectionStrictness] = None,
+                     sensitivity: Optional[int] = None) -> List[Tuple[int, int, int, int]]:
         try:
-            if strictness is None:
-                strictness = self.strictness
-            
-            config = self._configs[strictness].copy()
+            if sensitivity is not None:
+                config = self._sensitivity_to_config(sensitivity)
+            elif strictness is not None:
+                config = self._base_configs[strictness].copy()
+                self.strictness = strictness
+            else:
+                config = self._get_config()
             
             if scale_factor is not None:
                 config['scale_factor'] = scale_factor
@@ -278,25 +435,11 @@ class FaceDetector:
             img_h, img_w = gray.shape[:2]
             max_size = (int(img_w * 0.95), int(img_h * 0.95))
             
-            enhanced = self._preprocess_image(gray)
+            enhanced = self._preprocess_image(gray, sensitivity or self.sensitivity)
             
-            all_faces = []
+            all_faces = self._detect_at_multiple_scales(enhanced, config, available_cascades, max_size)
             
-            for cascade, conf_mult, name in available_cascades:
-                faces = self._detect_with_cascade(
-                    enhanced, cascade,
-                    scale_factor=config['scale_factor'],
-                    min_neighbors=config['min_neighbors'],
-                    min_size=config['min_size'],
-                    max_size=max_size,
-                    confidence_multiplier=conf_mult
-                )
-                
-                if faces:
-                    logger.info(f"检测器 [{name}] 检测到 {len(faces)} 个人脸候选")
-                    all_faces.extend(faces)
-            
-            if strictness != DetectionStrictness.LOOSE:
+            if config.get('multi_scale', True):
                 flipped = cv2.flip(enhanced, 1)
                 for cascade, conf_mult, name in available_cascades:
                     if "profile" in name:
@@ -333,11 +476,24 @@ class FaceDetector:
                     logger.info(f"过滤宽高比异常的检测框: ({x}, {y}) {w}x{h}, 比例={ratio:.2f}")
                     continue
                 
-                if config['require_eyes']:
+                if config.get('use_skin_filter', False):
+                    skin_ratio = self._skin_color_filter(image_array, x, y, w, h)
+                    if skin_ratio < 0.1:
+                        logger.info(f"过滤皮肤颜色不匹配的检测框: ({x}, {y}) {w}x{h}, 皮肤比例={skin_ratio:.2f}")
+                        continue
+                
+                if config.get('use_edge_filter', False):
+                    edge_density = self._edge_density_filter(gray, x, y, w, h)
+                    if edge_density < 0.02:
+                        logger.info(f"过滤边缘密度过低的检测框: ({x}, {y}) {w}x{h}, 边缘密度={edge_density:.3f}")
+                        continue
+                
+                if config.get('require_eyes', False):
                     face_roi = image_array[y:y+h, x:x+w]
                     eye_count = self._detect_eyes_in_face(face_roi)
                     
-                    if eye_count < config['min_eyes']:
+                    min_eyes = config.get('min_eyes', 0)
+                    if eye_count < min_eyes:
                         logger.info(f"过滤无足够眼睛的检测框: ({x}, {y}) {w}x{h}, 眼睛数={eye_count}")
                         continue
                 

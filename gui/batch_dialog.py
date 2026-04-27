@@ -7,7 +7,8 @@ from pathlib import Path
 
 from core.image_processor import ImageProcessor
 from core.anonymizer import Anonymizer, AnonymizationMode
-from core.face_detector import FaceDetector
+from core.face_detector import FaceDetector, DetectionMode
+from core.text_detector import TextDetector, TextPattern
 from core.utils import get_logger, is_image_file, get_output_path, ensure_dir_exists
 
 
@@ -16,16 +17,18 @@ logger = get_logger(__name__)
 
 class BatchDialog(tk.Toplevel):
     def __init__(self, parent, image_processor: ImageProcessor, 
-                 anonymizer: Anonymizer, face_detector: FaceDetector):
+                 anonymizer: Anonymizer, face_detector: FaceDetector,
+                 text_detector: Optional[TextDetector] = None):
         super().__init__(parent)
         
         self.image_processor = image_processor
         self.anonymizer = anonymizer
         self.face_detector = face_detector
+        self.text_detector = text_detector if text_detector is not None else TextDetector()
         
-        self.title("批量处理")
-        self.geometry("650x550")
-        self.minsize(550, 450)
+        self.title("批量处理 (v2.0)")
+        self.geometry("700x650")
+        self.minsize(600, 550)
         self.transient(parent)
         self.grab_set()
         
@@ -43,7 +46,7 @@ class BatchDialog(tk.Toplevel):
         
         self._init_button_states()
         
-        logger.info("批量处理对话框已打开")
+        logger.info("批量处理对话框已打开 (v2.0)")
     
     def _center_window(self):
         self.update_idletasks()
@@ -77,6 +80,81 @@ class BatchDialog(tk.Toplevel):
         self.output_entry = ttk.Entry(output_row, textvariable=self.output_var, state='readonly')
         self.output_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
         ttk.Button(output_row, text="浏览...", command=self._browse_output_dir).pack(side=tk.LEFT)
+        
+        detect_mode_frame = ttk.LabelFrame(main_frame, text="检测模式设置", padding=10)
+        detect_mode_frame.pack(fill=tk.X, pady=(0, 10))
+        
+        detect_mode_row = ttk.Frame(detect_mode_frame)
+        detect_mode_row.pack(fill=tk.X, pady=2)
+        
+        ttk.Label(detect_mode_row, text="检测模式:", width=12).pack(side=tk.LEFT)
+        
+        self.detect_mode_var = tk.StringVar(value="both")
+        detect_modes = [
+            ("仅检测人脸", "face_only"),
+            ("仅检测文本", "text_only"),
+            ("同时检测", "both")
+        ]
+        
+        for text, value in detect_modes:
+            rb = ttk.Radiobutton(
+                detect_mode_row, text=text,
+                variable=self.detect_mode_var,
+                value=value
+            )
+            rb.pack(side=tk.LEFT, padx=10)
+        
+        sensitivity_row = ttk.Frame(detect_mode_frame)
+        sensitivity_row.pack(fill=tk.X, pady=5)
+        
+        ttk.Label(sensitivity_row, text="检测灵敏度:", width=12).pack(side=tk.LEFT)
+        
+        self.sensitivity_var = tk.IntVar(value=50)
+        sensitivity_scale = ttk.Scale(
+            sensitivity_row,
+            from_=0, to=100,
+            orient=tk.HORIZONTAL,
+            variable=self.sensitivity_var,
+            command=self._on_sensitivity_change
+        )
+        sensitivity_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        
+        self.sensitivity_label = ttk.Label(sensitivity_row, text="50 (平衡)", width=12)
+        self.sensitivity_label.pack(side=tk.LEFT)
+        
+        text_pattern_frame = ttk.LabelFrame(detect_mode_frame, text="文本检测类型", padding=5)
+        text_pattern_frame.pack(fill=tk.X, pady=(5, 0))
+        
+        self.detect_id_card_var = tk.BooleanVar(value=True)
+        self.detect_phone_var = tk.BooleanVar(value=True)
+        self.detect_license_plate_var = tk.BooleanVar(value=True)
+        
+        pattern_row = ttk.Frame(text_pattern_frame)
+        pattern_row.pack(fill=tk.X)
+        
+        ttk.Checkbutton(
+            pattern_row, text="身份证号",
+            variable=self.detect_id_card_var
+        ).pack(side=tk.LEFT, padx=10)
+        
+        ttk.Checkbutton(
+            pattern_row, text="手机号",
+            variable=self.detect_phone_var
+        ).pack(side=tk.LEFT, padx=10)
+        
+        ttk.Checkbutton(
+            pattern_row, text="车牌号",
+            variable=self.detect_license_plate_var
+        ).pack(side=tk.LEFT, padx=10)
+        
+        ocr_status = "OCR引擎: 已就绪" if self.text_detector.is_available() else "OCR引擎: 未安装 (使用轮廓检测)"
+        ocr_label = ttk.Label(
+            text_pattern_frame,
+            text=ocr_status,
+            foreground='green' if self.text_detector.is_available() else 'orange',
+            font=('Arial', 8)
+        )
+        ocr_label.pack(anchor=tk.W, padx=10, pady=(2, 0))
         
         mode_frame = ttk.LabelFrame(main_frame, text="脱敏设置", padding=10)
         mode_frame.pack(fill=tk.X, pady=(0, 10))
@@ -120,16 +198,16 @@ class BatchDialog(tk.Toplevel):
         ttk.Label(self.blackout_frame, text="涂黑模式: 使用纯黑色覆盖区域", 
                   foreground='gray').pack(side=tk.LEFT)
         
-        detect_frame = ttk.LabelFrame(main_frame, text="检测方式", padding=10)
-        detect_frame.pack(fill=tk.X, pady=(0, 10))
+        detect_legacy_frame = ttk.LabelFrame(main_frame, text="检测方式 (兼容旧版)", padding=10)
+        detect_legacy_frame.pack(fill=tk.X, pady=(0, 10))
         
         self.detect_var = tk.StringVar(value="auto")
         
-        auto_radio = ttk.Radiobutton(detect_frame, text="自动检测人脸/眼睛", 
+        auto_radio = ttk.Radiobutton(detect_legacy_frame, text="自动检测 (人脸/文本)", 
                                       variable=self.detect_var, value="auto")
         auto_radio.pack(anchor=tk.W, pady=2)
         
-        full_radio = ttk.Radiobutton(detect_frame, text="处理整张图片", 
+        full_radio = ttk.Radiobutton(detect_legacy_frame, text="处理整张图片", 
                                       variable=self.detect_var, value="full")
         full_radio.pack(anchor=tk.W, pady=2)
         
@@ -192,6 +270,16 @@ class BatchDialog(tk.Toplevel):
                 self.stop_btn.config(state=tk.DISABLED)
             if self.close_btn:
                 self.close_btn.config(state=tk.NORMAL)
+    
+    def _on_sensitivity_change(self, value):
+        sensitivity = int(float(value))
+        if sensitivity < 30:
+            level = "严格"
+        elif sensitivity > 70:
+            level = "宽松"
+        else:
+            level = "平衡"
+        self.sensitivity_label.config(text=f"{sensitivity} ({level})")
     
     def _on_mode_change(self, event=None):
         mode = self.mode_var.get()
@@ -288,11 +376,22 @@ class BatchDialog(tk.Toplevel):
             "blackout": AnonymizationMode.BLACKOUT
         }
         
+        detect_mode_map = {
+            "face_only": DetectionMode.FACE_ONLY,
+            "text_only": DetectionMode.TEXT_ONLY,
+            "both": DetectionMode.BOTH
+        }
+        
         self.processing_config = {
             'mode': mode_map[self.mode_var.get()],
             'mosaic_block_size': self.mosaic_var.get(),
             'blur_radius': self.blur_var.get(),
-            'detect_mode': self.detect_var.get()
+            'detect_mode': detect_mode_map.get(self.detect_mode_var.get(), DetectionMode.BOTH),
+            'detect_legacy': self.detect_var.get(),
+            'sensitivity': self.sensitivity_var.get(),
+            'detect_id_card': self.detect_id_card_var.get(),
+            'detect_phone': self.detect_phone_var.get(),
+            'detect_license_plate': self.detect_license_plate_var.get()
         }
         
         self.is_processing = True
@@ -305,12 +404,13 @@ class BatchDialog(tk.Toplevel):
         self.log_text.config(state=tk.DISABLED)
         
         self._log("=" * 50)
-        self._log("开始批量处理")
+        self._log("开始批量处理 (v2.0)")
         self._log(f"输入文件夹: {self.input_dir}")
         self._log(f"输出文件夹: {self.output_dir}")
         self._log(f"图片数量: {len(image_files)}")
         self._log(f"脱敏模式: {self.mode_var.get()}")
-        self._log(f"检测方式: {self.detect_var.get()}")
+        self._log(f"检测模式: {self.detect_mode_var.get()}")
+        self._log(f"检测灵敏度: {self.sensitivity_var.get()}")
         self._log("=" * 50)
         
         self.processing_thread = threading.Thread(
@@ -351,23 +451,50 @@ class BatchDialog(tk.Toplevel):
                 
                 regions = []
                 
-                if self.processing_config['detect_mode'] == "auto":
-                    if self.face_detector.is_available():
-                        result = self.face_detector.detect_faces_and_eyes(image_array)
-                        regions = result['all_regions']
-                        if regions:
-                            self._log(f"  ✓ 检测到 {len(regions)} 个人脸区域")
-                        else:
-                            self._log(f"  - 未检测到人脸区域，跳过此图片")
-                            skip_count += 1
-                            self._update_progress(i + 1, total)
-                            continue
-                    else:
-                        self._log(f"  ! 人脸检测器不可用，使用整张图片处理")
-                        regions = [(0, 0, w, h)]
-                else:
+                if self.processing_config['detect_legacy'] == "full":
                     regions = [(0, 0, w, h)]
                     self._log(f"  - 处理整张图片")
+                else:
+                    detect_mode = self.processing_config['detect_mode']
+                    
+                    if detect_mode in [DetectionMode.FACE_ONLY, DetectionMode.BOTH]:
+                        if self.face_detector.is_available():
+                            face_result = self.face_detector.detect_faces_and_eyes(
+                                image_array,
+                                {'sensitivity': self.processing_config['sensitivity']}
+                            )
+                            face_regions = face_result['all_regions']
+                            regions.extend(face_regions)
+                            if face_regions:
+                                self._log(f"  ✓ 检测到 {len(face_regions)} 个人脸区域")
+                    
+                    if detect_mode in [DetectionMode.TEXT_ONLY, DetectionMode.BOTH]:
+                        patterns = []
+                        if self.processing_config['detect_id_card']:
+                            patterns.append(TextPattern.ID_CARD)
+                        if self.processing_config['detect_phone']:
+                            patterns.append(TextPattern.PHONE)
+                        if self.processing_config['detect_license_plate']:
+                            patterns.append(TextPattern.LICENSE_PLATE)
+                        
+                        if patterns:
+                            if len(patterns) == 3:
+                                patterns = [TextPattern.ALL]
+                            
+                            text_results = self.text_detector.detect_text_regions(
+                                image_array,
+                                patterns=patterns
+                            )
+                            text_regions = [(x, y, w, h) for (x, y, w, h, pattern, text) in text_results]
+                            regions.extend(text_regions)
+                            if text_results:
+                                self._log(f"  ✓ 检测到 {len(text_results)} 个文本区域")
+                    
+                    if not regions:
+                        self._log(f"  - 未检测到任何区域，跳过此图片")
+                        skip_count += 1
+                        self._update_progress(i + 1, total)
+                        continue
                 
                 for (x, y, rw, rh) in regions:
                     image_array = self.anonymizer.anonymize_region(
