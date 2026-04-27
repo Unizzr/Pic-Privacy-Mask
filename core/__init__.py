@@ -1,7 +1,6 @@
 from .image_processor import ImageProcessor
 from .anonymizer import Anonymizer, AnonymizationMode
-from .face_detector import FaceDetector, DetectionStrictness, DetectionMode
-from .text_detector import TextDetector, TextPattern
+from .face_detector import FaceDetector
 from .utils import setup_logging, get_logger
 
 __all__ = [
@@ -9,10 +8,6 @@ __all__ = [
     'Anonymizer',
     'AnonymizationMode',
     'FaceDetector',
-    'DetectionStrictness',
-    'DetectionMode',
-    'TextDetector',
-    'TextPattern',
     'setup_logging',
     'get_logger'
 ]
