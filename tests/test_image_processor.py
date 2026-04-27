@@ -215,7 +215,16 @@ class TestAnonymizationModes(unittest.TestCase):
     
     def setUp(self):
         self.anonymizer = Anonymizer()
-        self.test_array = np.ones((100, 100, 3), dtype=np.uint8) * 255
+        # 创建带有渐变图案的测试数组，确保马赛克处理后有明显变化
+        self.test_array = np.zeros((100, 100, 3), dtype=np.uint8)
+        for i in range(100):
+            for j in range(100):
+                # 创建平滑的渐变图案
+                self.test_array[i, j] = [
+                    (i * 255) // 99,      # 红色通道：垂直渐变
+                    (j * 255) // 99,      # 绿色通道：水平渐变
+                    ((i * j) % 256)        # 蓝色通道：对角线渐变
+                ]
     
     def test_mosaic_mode(self):
         """测试马赛克模式"""

@@ -343,8 +343,9 @@ class TestBatchProcessing(unittest.TestCase):
             detect_mode="full"
         )
         
-        self.assertEqual(result['total'], 2)
+        self.assertEqual(result['total'], 3)
         self.assertEqual(result['success'], 2)
+        self.assertEqual(result['fail'], 1)
         
         txt_files = [f for f in os.listdir(self.dir_manager.input_dir) if f.endswith('.txt')]
         self.assertEqual(len(txt_files), 1)
@@ -353,12 +354,18 @@ class TestBatchProcessing(unittest.TestCase):
         """测试停止机制"""
         self.dir_manager.create_test_files(formats=['png'], num_files=5)
         
-        def delayed_stop():
-            time.sleep(0.1)
-            self.batch_processor.stop()
+        stop_after_count = 2
+        processed_count = [0]
+        original_callback = self.batch_processor.progress_callback
         
-        stop_thread = threading.Thread(target=delayed_stop)
-        stop_thread.start()
+        def stop_at_count(current, total):
+            processed_count[0] = current
+            if original_callback:
+                original_callback(current, total)
+            if current >= stop_after_count:
+                self.batch_processor.stop()
+        
+        self.batch_processor.progress_callback = stop_at_count
         
         result = self.batch_processor.process_files(
             self.dir_manager.input_dir,
@@ -366,9 +373,11 @@ class TestBatchProcessing(unittest.TestCase):
             detect_mode="full"
         )
         
-        stop_thread.join()
+        self.batch_processor.progress_callback = original_callback
         
+        self.assertEqual(result['success'], stop_after_count)
         self.assertLess(result['success'], 5)
+        self.assertFalse(self.batch_processor.is_processing)
     
     def test_batch_process_auto_detect_mode(self):
         """测试自动检测模式（人脸检测可用时）"""
