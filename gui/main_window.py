@@ -391,6 +391,8 @@ class MainWindow:
             messagebox.showwarning("警告", "请先加载图片")
             return
         
+        self._clear_detected_regions()
+        
         image_array = self.image_processor.to_numpy()
         
         detected_info = []
@@ -438,6 +440,8 @@ class MainWindow:
             messagebox.showwarning("警告", "人脸检测器不可用")
             return
         
+        self._clear_detected_regions()
+        
         image_array = self.image_processor.to_numpy()
         self._detect_faces(image_array)
         
@@ -452,6 +456,8 @@ class MainWindow:
         if self.image_processor.current_image is None:
             messagebox.showwarning("警告", "请先加载图片")
             return
+        
+        self._clear_detected_regions()
         
         image_array = self.image_processor.to_numpy()
         self._detect_text(image_array)
@@ -475,11 +481,12 @@ class MainWindow:
         for i, _ in enumerate(self.detected_face_regions):
             metadata.append({'label': f"人脸{i+1}", 'pattern': 'face'})
         
-        self.image_canvas.set_detected_regions(
-            self.detected_face_regions,
-            region_type="face",
-            metadata=metadata
-        )
+        if self.detected_face_regions:
+            self.image_canvas.add_detected_regions(
+                self.detected_face_regions,
+                region_type="face",
+                metadata=metadata
+            )
         
         logger.info(f"人脸检测完成: {len(self.detected_face_regions)} 个区域")
     
@@ -529,26 +536,13 @@ class MainWindow:
         logger.info(f"文本检测完成: {len(self.detected_text_regions)} 个区域")
     
     def _apply_to_selected(self):
-        manual_regions = self.image_canvas.get_manual_regions()
-        if not manual_regions:
-            all_regions = self.image_canvas.get_all_regions()
-            if not all_regions:
-                messagebox.showwarning("警告", "没有可应用的区域，请先用鼠标框选或自动检测")
-                return
-            messagebox.showinfo("提示", "请先框选区域或使用自动检测功能")
-            return
-        
-        self._apply_anonymization(manual_regions)
-        self.image_canvas.clear_manual_regions()
-    
-    def _apply_to_clicked_regions(self):
         selected = self.image_canvas.get_selected_regions()
         if not selected:
             all_regions = self.image_canvas.get_all_regions()
             if not all_regions:
                 messagebox.showwarning("警告", "没有可应用的区域，请先用鼠标框选或自动检测")
                 return
-            messagebox.showinfo("提示", "请先点击选择要应用的区域（选中后显示绿色控制点）")
+            messagebox.showinfo("提示", "请先框选区域或使用自动检测功能")
             return
         
         self._apply_anonymization(selected)
@@ -614,7 +608,7 @@ class MainWindow:
         logger.info("图片已重置")
     
     def _clear_selections(self):
-        self.image_canvas.clear_manual_regions()
+        self.image_canvas.clear_selections()
         self._update_status("已清除框选区域")
     
     def _clear_detected_regions(self):

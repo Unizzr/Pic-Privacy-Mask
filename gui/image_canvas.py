@@ -620,12 +620,12 @@ class ImageCanvas(tk.Canvas):
         logger.info(f"添加检测区域: {len(regions)} 个, 类型: {region_type}")
     
     def get_selected_regions(self) -> List[Tuple[int, int, int, int]]:
-        selected = [r for r in self.regions.values() if r.is_selected]
+        selected = [r for r in self.regions.values() if r.region_type == "selected"]
         return [r.get_bounds() for r in selected]
     
-    def get_manual_regions(self) -> List[Tuple[int, int, int, int]]:
-        manual = [r for r in self.regions.values() if r.region_type == "selected"]
-        return [r.get_bounds() for r in manual]
+    def get_clicked_regions(self) -> List[Tuple[int, int, int, int]]:
+        clicked = [r for r in self.regions.values() if r.is_selected]
+        return [r.get_bounds() for r in clicked]
     
     def get_detected_regions(self) -> List[Tuple[int, int, int, int]]:
         detected = [r for r in self.regions.values() if r.region_type != "selected"]
@@ -649,20 +649,20 @@ class ImageCanvas(tk.Canvas):
         return result
     
     def clear_selections(self):
-        for region in self.regions.values():
-            region.is_selected = False
-        self.selected_region_id = None
-        self._redraw_all_regions()
-        logger.info("已清除选中状态")
-    
-    def clear_manual_regions(self):
         for region_id in list(self.regions.keys()):
             region = self.regions[region_id]
             if region.region_type == "selected":
                 del self.regions[region_id]
         self.selected_region_id = None
         self._redraw_all_regions()
-        logger.info("已清除手动框选区域")
+        logger.info("已清除选中区域")
+    
+    def clear_clicked_state(self):
+        for region in self.regions.values():
+            region.is_selected = False
+        self.selected_region_id = None
+        self._redraw_all_regions()
+        logger.info("已清除点击选中状态")
     
     def clear_detected_regions(self):
         for region_id in list(self.regions.keys()):

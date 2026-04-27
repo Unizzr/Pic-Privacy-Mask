@@ -25,7 +25,7 @@ class TextDetector:
     PHONE_PATTERN = re.compile(r'1[3-9]\d{9}')
     
     LICENSE_PLATE_PATTERN = re.compile(
-        r'[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][A-Z0-9]{5}[A-Z0-9挂学警港澳]?'
+        r'[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][A-Z0-9]{4,5}[A-Z0-9挂学警港澳]?'
     )
     LICENSE_PLATE_PATTERN_NEW = re.compile(
         r'[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-Z0-9]{6}'
