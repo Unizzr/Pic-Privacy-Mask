@@ -173,6 +173,7 @@ class MainWindow:
         
         if file_path:
             if self.image_processor.load_image(file_path):
+                self.image_canvas.clear_all()
                 self.image_canvas.set_image(self.image_processor.current_image)
                 self.detected_regions = []
                 self._update_status(f"已加载: {os.path.basename(file_path)}")
