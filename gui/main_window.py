@@ -338,6 +338,7 @@ class MainWindow:
         
         if file_path:
             if self.image_processor.load_image(file_path):
+                self.image_canvas.clear_all()
                 self.image_canvas.set_image(self.image_processor.current_image)
                 self.detected_face_regions = []
                 self.detected_text_regions = []
@@ -528,6 +529,19 @@ class MainWindow:
         logger.info(f"文本检测完成: {len(self.detected_text_regions)} 个区域")
     
     def _apply_to_selected(self):
+        manual_regions = self.image_canvas.get_manual_regions()
+        if not manual_regions:
+            all_regions = self.image_canvas.get_all_regions()
+            if not all_regions:
+                messagebox.showwarning("警告", "没有可应用的区域，请先用鼠标框选或自动检测")
+                return
+            messagebox.showinfo("提示", "请先框选区域或使用自动检测功能")
+            return
+        
+        self._apply_anonymization(manual_regions)
+        self.image_canvas.clear_manual_regions()
+    
+    def _apply_to_clicked_regions(self):
         selected = self.image_canvas.get_selected_regions()
         if not selected:
             all_regions = self.image_canvas.get_all_regions()
@@ -600,8 +614,8 @@ class MainWindow:
         logger.info("图片已重置")
     
     def _clear_selections(self):
-        self.image_canvas.clear_selections()
-        self._update_status("已清除选中区域")
+        self.image_canvas.clear_manual_regions()
+        self._update_status("已清除框选区域")
     
     def _clear_detected_regions(self):
         self.image_canvas.clear_detected_regions()

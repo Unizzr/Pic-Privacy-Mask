@@ -19,16 +19,16 @@ class TextPattern(Enum):
 
 
 class TextDetector:
-    ID_CARD_PATTERN = re.compile(r'\b[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b')
-    ID_CARD_PATTERN_SHORT = re.compile(r'\b[1-9]\d{7}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}\b')
+    ID_CARD_PATTERN = re.compile(r'[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]')
+    ID_CARD_PATTERN_SHORT = re.compile(r'[1-9]\d{7}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}')
     
-    PHONE_PATTERN = re.compile(r'\b1[3-9]\d{9}\b')
+    PHONE_PATTERN = re.compile(r'1[3-9]\d{9}')
     
     LICENSE_PLATE_PATTERN = re.compile(
-        r'\b[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][A-Z0-9]{5}[A-Z0-9挂学警港澳]?\b'
+        r'[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][A-Z0-9]{5}[A-Z0-9挂学警港澳]?'
     )
     LICENSE_PLATE_PATTERN_NEW = re.compile(
-        r'\b[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-Z0-9]{6}\b'
+        r'[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-Z0-9]{6}'
     )
     
     def __init__(self):
@@ -54,7 +54,7 @@ class TextDetector:
             }
         }
         
-        logger.info(f"文本检测器初始化完成，OCR引擎状态: {'Tesseract可用' if self._use_tesseract else '仅OpenCV预处理'}")
+        logger.info(f"文本检测器初始化完成，OCR引擎状态: {'Tesseract可用' if self._use_tesseract else '仅轮廓检测'}")
     
     def _init_ocr_engine(self):
         try:
@@ -63,10 +63,27 @@ class TextDetector:
             self._use_tesseract = True
             logger.info("Tesseract OCR引擎加载成功")
         except ImportError:
-            logger.warning("pytesseract未安装，将使用备选方案")
+            logger.warning("pytesseract未安装，文本检测将只能检测可能的文本区域")
             self._use_tesseract = False
     
-    def _preprocess_image(self, image: np.ndarray) -> np.ndarray:
+    def _preprocess_for_ocr(self, image: np.ndarray) -> np.ndarray:
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+        else:
+            gray = image
+        
+        height, width = gray.shape
+        if height < 100 or width < 100:
+            scale = max(2.0, 300.0 / min(height, width))
+            gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        
+        blurred = cv2.GaussianBlur(gray, (3, 3), 0)
+        
+        _, binary = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        
+        return binary
+    
+    def _preprocess_for_contour(self, image: np.ndarray) -> np.ndarray:
         if len(image.shape) == 3:
             gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
         else:
@@ -76,79 +93,9 @@ class TextDetector:
         
         _, binary = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         
-        kernel = np.ones((1, 1), np.uint8)
-        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
-        
         return binary
     
-    def _match_patterns(self, text: str, patterns: List[re.Pattern]) -> List[Tuple[int, int, str]]:
-        matches = []
-        for pattern in patterns:
-            for match in pattern.finditer(text):
-                matches.append((match.start(), match.end(), match.group()))
-        return matches
-    
-    def _detect_with_tesseract(self, image: np.ndarray, 
-                                target_patterns: List[TextPattern] = None) -> List[Tuple[int, int, int, int, str, str]]:
-        if not self._use_tesseract:
-            return []
-        
-        try:
-            preprocessed = self._preprocess_image(image)
-            
-            data = self._pytesseract.image_to_data(
-                preprocessed, 
-                lang='chi_sim+eng',
-                output_type=self._pytesseract.Output.DICT
-            )
-            
-            if target_patterns is None:
-                target_patterns = [TextPattern.ALL]
-            
-            results = []
-            n_boxes = len(data['level'])
-            
-            for i in range(n_boxes):
-                if int(data['conf'][i]) < 0:
-                    continue
-                
-                text = data['text'][i].strip()
-                if not text:
-                    continue
-                
-                x, y, w, h = data['left'][i], data['top'][i], data['width'][i], data['height'][i]
-                
-                matched_patterns = self._check_text_against_patterns(text, target_patterns)
-                
-                for pattern_type, matched_text in matched_patterns:
-                    padding = self._pattern_configs.get(pattern_type, {}).get('padding', 5)
-                    
-                    x_padded = max(0, x - padding)
-                    y_padded = max(0, y - padding)
-                    w_padded = w + 2 * padding
-                    h_padded = h + 2 * padding
-                    
-                    img_h, img_w = image.shape[:2]
-                    x_padded = min(x_padded, img_w - 1)
-                    y_padded = min(y_padded, img_h - 1)
-                    w_padded = min(w_padded, img_w - x_padded)
-                    h_padded = min(h_padded, img_h - y_padded)
-                    
-                    results.append((
-                        x_padded, y_padded, w_padded, h_padded,
-                        pattern_type.value,
-                        matched_text
-                    ))
-            
-            logger.info(f"Tesseract OCR检测到 {len(results)} 个敏感文本区域")
-            return results
-            
-        except Exception as e:
-            logger.error(f"Tesseract OCR检测失败: {str(e)}", exc_info=True)
-            return []
-    
-    def _check_text_against_patterns(self, text: str, 
-                                      target_patterns: List[TextPattern]) -> List[Tuple[TextPattern, str]]:
+    def _match_patterns_in_text(self, text: str, target_patterns: List[TextPattern]) -> List[Tuple[TextPattern, str]]:
         matches = []
         
         if TextPattern.ALL in target_patterns:
@@ -172,9 +119,77 @@ class TextDetector:
         
         return matches
     
-    def _detect_with_contours(self, image: np.ndarray) -> List[Tuple[int, int, int, int]]:
+    def _detect_with_tesseract(self, image: np.ndarray, 
+                                target_patterns: List[TextPattern] = None) -> List[Tuple[int, int, int, int, str, str]]:
+        if not self._use_tesseract:
+            return []
+        
         try:
-            preprocessed = self._preprocess_image(image)
+            preprocessed = self._preprocess_for_ocr(image)
+            
+            data = self._pytesseract.image_to_data(
+                preprocessed, 
+                lang='chi_sim+eng',
+                output_type=self._pytesseract.Output.DICT
+            )
+            
+            if target_patterns is None:
+                target_patterns = [TextPattern.ALL]
+            
+            results = []
+            n_boxes = len(data['level'])
+            
+            orig_h, orig_w = image.shape[:2]
+            proc_h, proc_w = preprocessed.shape[:2]
+            scale_x = orig_w / proc_w if proc_w > 0 else 1.0
+            scale_y = orig_h / proc_h if proc_h > 0 else 1.0
+            
+            for i in range(n_boxes):
+                conf = int(data['conf'][i])
+                if conf < 0 or conf > 100:
+                    continue
+                
+                text = data['text'][i].strip()
+                if not text or len(text) < 5:
+                    continue
+                
+                x, y, w, h = data['left'][i], data['top'][i], data['width'][i], data['height'][i]
+                
+                matched = self._match_patterns_in_text(text, target_patterns)
+                
+                for pattern_type, matched_text in matched:
+                    padding = self._pattern_configs.get(pattern_type, {}).get('padding', 5)
+                    
+                    x_orig = int(x * scale_x)
+                    y_orig = int(y * scale_y)
+                    w_orig = int(w * scale_x)
+                    h_orig = int(h * scale_y)
+                    
+                    x_padded = max(0, x_orig - padding)
+                    y_padded = max(0, y_orig - padding)
+                    w_padded = w_orig + 2 * padding
+                    h_padded = h_orig + 2 * padding
+                    
+                    w_padded = min(w_padded, orig_w - x_padded)
+                    h_padded = min(h_padded, orig_h - y_padded)
+                    
+                    if w_padded > 0 and h_padded > 0:
+                        results.append((
+                            x_padded, y_padded, w_padded, h_padded,
+                            pattern_type.value,
+                            matched_text
+                        ))
+            
+            logger.info(f"Tesseract OCR检测到 {len(results)} 个敏感文本区域")
+            return results
+            
+        except Exception as e:
+            logger.error(f"Tesseract OCR检测失败: {str(e)}", exc_info=True)
+            return []
+    
+    def _detect_with_contour_fast(self, image: np.ndarray) -> List[Tuple[int, int, int, int]]:
+        try:
+            preprocessed = self._preprocess_for_contour(image)
             
             contours, _ = cv2.findContours(
                 preprocessed, 
@@ -184,24 +199,68 @@ class TextDetector:
             
             candidate_regions = []
             img_h, img_w = image.shape[:2]
+            min_area = max(200, int(img_w * img_h * 0.001))
+            max_area = int(img_w * img_h * 0.3)
             
             for contour in contours:
                 x, y, w, h = cv2.boundingRect(contour)
                 
-                aspect_ratio = w / h if h > 0 else 0
                 area = w * h
                 
-                if (area > 100 and 
-                    0.1 < aspect_ratio < 10 and 
-                    w > 10 and h > 5 and
-                    h < img_h * 0.5 and w < img_w * 0.8):
-                    candidate_regions.append((x, y, w, h))
+                if not (min_area < area < max_area):
+                    continue
+                
+                aspect_ratio = w / h if h > 0 else 0
+                if not (1.0 < aspect_ratio < 15.0):
+                    continue
+                
+                if w < 30 or h < 10:
+                    continue
+                
+                candidate_regions.append((x, y, w, h))
             
             return candidate_regions
             
         except Exception as e:
             logger.error(f"轮廓检测失败: {str(e)}", exc_info=True)
             return []
+    
+    def _merge_close_regions(self, regions: List[Tuple[int, int, int, int]], 
+                              distance_threshold: int = 20) -> List[Tuple[int, int, int, int]]:
+        if not regions:
+            return []
+        
+        sorted_regions = sorted(regions, key=lambda r: (r[1], r[0]))
+        
+        merged = []
+        current_group = [sorted_regions[0]]
+        
+        for region in sorted_regions[1:]:
+            x, y, w, h = region
+            last_x, last_y, last_w, last_h = current_group[-1]
+            
+            y_overlap = not (y + h < last_y or y > last_y + last_h)
+            x_distance = x - (last_x + last_w)
+            
+            if y_overlap and x_distance < distance_threshold:
+                current_group.append(region)
+            else:
+                if current_group:
+                    min_x = min(r[0] for r in current_group)
+                    min_y = min(r[1] for r in current_group)
+                    max_x = max(r[0] + r[2] for r in current_group)
+                    max_y = max(r[1] + r[3] for r in current_group)
+                    merged.append((min_x, min_y, max_x - min_x, max_y - min_y))
+                current_group = [region]
+        
+        if current_group:
+            min_x = min(r[0] for r in current_group)
+            min_y = min(r[1] for r in current_group)
+            max_x = max(r[0] + r[2] for r in current_group)
+            max_y = max(r[1] + r[3] for r in current_group)
+            merged.append((min_x, min_y, max_x - min_x, max_y - min_y))
+        
+        return merged
     
     def detect_text_regions(self, image: np.ndarray,
                              patterns: Optional[List[TextPattern]] = None,
@@ -216,11 +275,12 @@ class TextDetector:
             all_results.extend(ocr_results)
         
         if not all_results:
-            contour_regions = self._detect_with_contours(image)
-            logger.info(f"轮廓检测找到 {len(contour_regions)} 个候选文本区域")
+            contour_regions = self._detect_with_contour_fast(image)
+            merged_regions = self._merge_close_regions(contour_regions)
+            logger.info(f"轮廓检测找到 {len(merged_regions)} 个候选文本区域")
             
-            for (x, y, w, h) in contour_regions:
-                all_results.append((x, y, w, h, "text", "未知文本"))
+            for (x, y, w, h) in merged_regions:
+                all_results.append((x, y, w, h, "text_region", "文本区域"))
         
         all_results = self._deduplicate_regions(all_results)
         
@@ -236,7 +296,7 @@ class TextDetector:
         for region in regions:
             if len(region) >= 4:
                 x, y, w, h = region[:4]
-                pattern = region[4] if len(region) > 4 else "text"
+                pattern = region[4] if len(region) > 4 else "text_region"
                 text = region[5] if len(region) > 5 else ""
                 boxes.append((x, y, w, h, pattern, text))
         
@@ -288,7 +348,12 @@ class TextDetector:
     def is_available(self) -> bool:
         return self._use_tesseract
     
+    def has_ocr(self) -> bool:
+        return self._use_tesseract
+    
     def get_pattern_label(self, pattern_value: str) -> str:
+        if pattern_value == "text_region":
+            return "文本区域"
         try:
             pattern = TextPattern(pattern_value)
             return self._pattern_configs.get(pattern, {}).get('label', pattern_value)
