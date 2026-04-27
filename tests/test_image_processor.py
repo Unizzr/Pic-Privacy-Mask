@@ -192,13 +192,22 @@ class TestImageFormats(unittest.TestCase):
     
     def test_get_output_path(self):
         """测试获取输出路径"""
-        input_path = '/path/to/image.jpg'
+        import os
+        
+        expected_masked = os.path.join('path', 'to', 'image_masked.jpg')
+        if os.name == 'nt':
+            expected_masked = os.path.join('\\path', 'to', 'image_masked.jpg')
+        else:
+            expected_masked = os.path.join('/path', 'to', 'image_masked.jpg')
+        
+        input_path = os.path.join(os.sep, 'path', 'to', 'image.jpg')
         output_path = get_output_path(input_path)
         
-        self.assertEqual(output_path, '/path/to/image_masked.jpg')
+        self.assertEqual(output_path, expected_masked)
         
+        expected_processed = os.path.join(os.sep, 'path', 'to', 'image_processed.jpg')
         custom_suffix = get_output_path(input_path, '_processed')
-        self.assertEqual(custom_suffix, '/path/to/image_processed.jpg')
+        self.assertEqual(custom_suffix, expected_processed)
 
 
 class TestAnonymizationModes(unittest.TestCase):
